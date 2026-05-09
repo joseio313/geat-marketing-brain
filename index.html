@@ -475,7 +475,7 @@ async function loadKPIs() {
 // ── BRIEFING ──
 async function loadLastBriefing() {
   const { data } = await db.from('ceo_alerts')
-    .select('*').eq('title','Briefing Matutino')
+    .select('*').ilike('title','Briefing matutino%')
     .order('created_at',{ascending:false}).limit(1).single();
   if (data) showBriefing(data.message, data.created_at);
 }
@@ -483,7 +483,11 @@ async function loadLastBriefing() {
 function showBriefing(text, ts) {
   const lines = text.split('\n').filter(l=>l.trim());
   document.getElementById('brief-content').innerHTML = lines.map(l=>`<p>${esc(l)}</p>`).join('');
-  if (ts) document.getElementById('brief-ts').textContent = 'Generado: '+fmtDate(ts);
+  if (ts) {
+    const rel = relTime(ts);
+    const fmt = fmtDate(ts);
+    document.getElementById('brief-ts').textContent = `Generado: ${fmt} (${rel})`;
+  }
 }
 
 async function generateBriefing() {
@@ -492,43 +496,31 @@ async function generateBriefing() {
   document.getElementById('brief-spinner').classList.remove('hidden');
   document.getElementById('brief-content').classList.add('hidden');
 
-  const ctx = await buildCtx();
-  const prompt = `Genera el briefing matutino para Josemiguel Gambarte, CEO de GEAT.
-
-DATOS DEL SISTEMA:
-${ctx}
-
-Produce 3-5 bullets concisos con emojis (🎯 📊 🚨 ✅ 📈). Solo datos reales. Si no hay datos en algún área, indicarlo brevemente.`;
-
   try {
-    const reply = await claude([{role:'user',content:prompt}], 'briefing');
-    await db.from('ceo_alerts').insert({severity:'info',title:'Briefing Matutino',message:reply,action_required:false});
-    showBriefing(reply, new Date().toISOString());
+    const res = await fetch(`${SB_URL}/functions/v1/daily-briefing`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${SB_KEY}`,
+      },
+      body: JSON.stringify({ triggered_by: 'manual' }),
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data?.error || 'HTTP ' + res.status);
+    }
+
+    showBriefing(data.message, new Date().toISOString());
   } catch(e) {
     document.getElementById('brief-content').innerHTML = `<p class="text-red-400 text-sm">Error: ${esc(e.message)}</p>`;
+    document.getElementById('brief-content').classList.remove('hidden');
   } finally {
     document.getElementById('brief-spinner').classList.add('hidden');
     document.getElementById('brief-content').classList.remove('hidden');
     btn.disabled = false;
   }
-}
-
-async function buildCtx() {
-  const w = daysAgo(7);
-  const [agents, decs, alerts, ads] = await Promise.all([
-    db.from('agents').select('name,status').eq('status','active'),
-    db.from('agent_decisions').select('decision_type').eq('requires_approval',true).is('approved',null),
-    db.from('ceo_alerts').select('severity,title').eq('read',false),
-    db.from('fb_ads_daily').select('spend_bs,leads_count,cpl_bs').gte('date',w),
-  ]);
-  const spend = ads.data?.reduce((s,r)=>s+parseFloat(r.spend_bs||0),0).toFixed(2)||0;
-  const leads = ads.data?.reduce((s,r)=>s+(parseInt(r.leads_count)||0),0)||0;
-  return `Fecha: ${new Date().toLocaleDateString('es-BO',{timeZone:'America/La_Paz'})}
-Agentes activos: ${agents.data?.map(a=>a.name).join(', ')||'ninguno'}
-Decisiones esperando aprobación: ${decs.data?.length||0}
-Alertas no leídas: ${alerts.data?.length||0} (${alerts.data?.filter(a=>a.severity==='critical').length||0} críticas)
-Gasto en ads (7d): Bs ${spend}
-Leads captados (7d): ${leads}`;
 }
 
 // ══════════════════════════════════════════════════
